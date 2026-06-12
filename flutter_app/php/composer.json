@@ -1,0 +1,13 @@
+{
+    "name": "sunlog/conseil-mailer",
+    "description": "Service d'envoi d'emails pour Sunlog Conseil",
+    "type": "project",
+    "require": {
+        "phpmailer/phpmailer": "^6.9"
+    },
+    "autoload": {
+        "psr-4": {
+            "Sunlog\\": "src/"
+        }
+    }
+}

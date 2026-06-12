@@ -1,0 +1,29 @@
+{
+  "rules": {
+    "users": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      ".indexOn": ["email", "companyName", "isAdmin", "role"]
+    },
+    "documents": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      ".indexOn": ["userId", "status", "createdAt"]
+    },
+    "declarations": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      ".indexOn": ["userId", "status", "type", "createdAt"]
+    },
+    "sent_documents": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      ".indexOn": ["userId", "sentAt", "isRead", "category"]
+    },
+    "notifications": {
+      ".read": "auth != null",
+      ".write": "auth != null",
+      ".indexOn": ["userId", "createdAt", "isRead"]
+    }
+  }
+}

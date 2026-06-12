@@ -1,0 +1,3999 @@
+﻿import 'dart:io';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/material.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:open_file/open_file.dart';
+import 'package:provider/provider.dart';
+import 'package:universal_html/html.dart' as html;
+import '../../constants/app_colors.dart';
+import '../../constants/app_routes.dart';
+import '../../constants/firebase_constants.dart';
+import '../../models/user_model.dart';
+import '../../models/document_model.dart';
+import '../../models/declaration_model.dart';
+import '../../providers/auth_provider.dart';
+import '../../services/firebase_database_service.dart';
+import '../../services/document_service.dart';
+import '../../services/declaration_service.dart';
+import '../../utils/file_download_helper.dart';
+import 'settings_screen.dart';
+import 'sent_documents_widget.dart';
+
+/// Dashboard Admin - Ã‰quipe comptable Sunlog
+class AdminDashboardScreen extends StatefulWidget {
+  const AdminDashboardScreen({super.key});
+
+  @override
+  State<AdminDashboardScreen> createState() => _AdminDashboardScreenState();
+}
+
+class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
+  final FirebaseDatabaseService _databaseService = FirebaseDatabaseService();
+  final DocumentService _documentService = DocumentService();
+  final DeclarationService _declarationService = DeclarationService();
+  final TextEditingController _searchController = TextEditingController();
+  
+  int _currentIndex = 0;
+  
+  // DonnÃ©es utilisateurs
+  List<UserModel> _allUsers = [];
+  List<UserModel> _filteredUsers = [];
+  bool _isLoadingUsers = true;
+  String _filterType = 'all'; // all, premium, basic, inactive
+
+  // DonnÃ©es documents
+  List<DocumentModel> _allDocuments = [];
+  List<DocumentModel> _filteredDocuments = [];
+  bool _isLoadingDocuments = true;
+  int _documentsTabIndex = 0; // 0 = ReÃ§us, 1 = EnvoyÃ©s
+  VoidCallback? _showSendDocumentCallback;
+  final TextEditingController _documentSearchController = TextEditingController();
+  String _documentSearchQuery = '';
+
+  // DonnÃ©es dÃ©clarations
+  List<DeclarationModel> _allDeclarations = [];
+  List<DeclarationModel> _filteredDeclarations = [];
+  bool _isLoadingDeclarations = true;
+  String _declarationFilterStatus = 'all';
+  String _declarationFilterType = 'all';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadUsers();
+    _loadDocuments();
+    _loadDeclarations();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    _documentSearchController.dispose();
+    super.dispose();
+  }
+
+  /// Charger les utilisateurs depuis Firebase
+  Future<void> _loadUsers() async {
+    setState(() => _isLoadingUsers = true);
+    try {
+      final users = await _databaseService.getAllUsers();
+      setState(() {
+        _allUsers = users;
+        _applyFilters();
+        _isLoadingUsers = false;
+      });
+    } catch (e) {
+      setState(() => _isLoadingUsers = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur de chargement: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Appliquer les filtres
+  void _applyFilters() {
+    List<UserModel> filtered = _allUsers.where((user) => user.role == UserRole.user).toList();
+    
+    switch (_filterType) {
+      case 'premium':
+        filtered = filtered.where((u) => u.isPremium).toList();
+        break;
+      case 'basic':
+        filtered = filtered.where((u) => u.isBasic).toList();
+        break;
+      case 'inactive':
+        filtered = filtered.where((u) => !u.isActive).toList();
+        break;
+    }
+    
+    final query = _searchController.text.toLowerCase();
+    if (query.isNotEmpty) {
+      filtered = filtered.where((u) =>
+        u.fullName.toLowerCase().contains(query) ||
+        u.email.toLowerCase().contains(query) ||
+        u.companyName.toLowerCase().contains(query)
+      ).toList();
+    }
+    
+    filtered.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    _filteredUsers = filtered;
+  }
+
+  /// Charger les documents depuis Firebase
+  Future<void> _loadDocuments() async {
+    setState(() => _isLoadingDocuments = true);
+    try {
+      final documents = await _documentService.getAllDocuments();
+      setState(() {
+        _allDocuments = documents;
+        _applyDocumentFilters();
+        _isLoadingDocuments = false;
+      });
+    } catch (e) {
+      setState(() => _isLoadingDocuments = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur chargement documents: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Appliquer les filtres de documents
+  void _applyDocumentFilters() {
+    List<DocumentModel> filtered = _allDocuments;
+    
+    // Filtrer par recherche textuelle
+    if (_documentSearchQuery.isNotEmpty) {
+      final query = _documentSearchQuery.toLowerCase();
+      filtered = filtered.where((d) =>
+        d.originalName.toLowerCase().contains(query) ||
+        d.userName.toLowerCase().contains(query) ||
+        d.companyName.toLowerCase().contains(query) ||
+        d.category.label.toLowerCase().contains(query) ||
+        (d.description?.toLowerCase().contains(query) ?? false)
+      ).toList();
+    }
+    
+    // Tri par date (plus rÃ©cent en premier)
+    filtered.sort((a, b) => b.uploadedAt.compareTo(a.uploadedAt));
+    _filteredDocuments = filtered;
+  }
+
+  /// Charger les dÃ©clarations depuis Firebase
+  Future<void> _loadDeclarations() async {
+    setState(() => _isLoadingDeclarations = true);
+    try {
+      final declarations = await _declarationService.getAllDeclarations();
+      setState(() {
+        _allDeclarations = declarations;
+        _applyDeclarationFilters();
+        _isLoadingDeclarations = false;
+      });
+    } catch (e) {
+      setState(() => _isLoadingDeclarations = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur chargement dÃ©clarations: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Appliquer les filtres de dÃ©clarations
+  void _applyDeclarationFilters() {
+    List<DeclarationModel> filtered = _allDeclarations;
+    
+    if (_declarationFilterStatus != 'all') {
+      final status = DeclarationStatus.fromString(_declarationFilterStatus);
+      filtered = filtered.where((d) => d.status == status).toList();
+    }
+    
+    if (_declarationFilterType != 'all') {
+      final type = DeclarationType.fromString(_declarationFilterType);
+      filtered = filtered.where((d) => d.type == type).toList();
+    }
+    
+    // Tri par date d'Ã©chÃ©ance (plus urgent en premier)
+    filtered.sort((a, b) => a.dueDate.compareTo(b.dueDate));
+    _filteredDeclarations = filtered;
+  }
+
+  // Statistiques documents
+  int get _pendingDocuments => _allDocuments.where((d) => d.status == DocumentStatus.pending).length;
+  int get _validatedDocuments => _allDocuments.where((d) => d.status == DocumentStatus.validated).length;
+  int get _rejectedDocuments => _allDocuments.where((d) => d.status == DocumentStatus.rejected).length;
+
+  // Statistiques dÃ©clarations
+  int get _pendingDeclarations => _allDeclarations.where((d) => d.status == DeclarationStatus.pending).length;
+  int get _inProgressDeclarations => _allDeclarations.where((d) => d.status == DeclarationStatus.inProgress).length;
+  int get _overdueDeclarations => _allDeclarations.where((d) => d.isOverdue).length;
+  int get _completedDeclarations => _allDeclarations.where((d) => d.status == DeclarationStatus.completed).length;
+
+  // Statistiques
+  int get _totalClients => _allUsers.where((u) => u.role == UserRole.user).length;
+  int get _premiumClients => _allUsers.where((u) => u.role == UserRole.user && u.isPremium).length;
+  int get _basicClients => _allUsers.where((u) => u.role == UserRole.user && u.isBasic).length;
+  int get _inactiveClients => _allUsers.where((u) => u.role == UserRole.user && !u.isActive).length;
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<AuthProvider>(
+      builder: (context, authProvider, child) {
+        final user = authProvider.currentUser;
+        
+        if (user == null || !user.isAdmin) {
+          // Rediriger si pas admin
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            Navigator.pushReplacementNamed(context, AppRoutes.login);
+          });
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator()),
+          );
+        }
+
+        return Scaffold(
+          appBar: _buildAppBar(authProvider),
+          drawer: _buildDrawer(authProvider),
+          body: _buildBody(authProvider),
+          bottomNavigationBar: _buildBottomNav(),
+          floatingActionButton: _buildFloatingActionButton(),
+        );
+      },
+    );
+  }
+
+  /// FloatingActionButton selon l'onglet actif
+  Widget? _buildFloatingActionButton() {
+    switch (_currentIndex) {
+      case 1: // Utilisateurs
+        return FloatingActionButton.extended(
+          onPressed: () => _showCreateUserDialog(),
+          backgroundColor: AppColors.primary,
+          icon: const Icon(Icons.person_add, color: Colors.white),
+          label: const Text('Nouvel utilisateur', style: TextStyle(color: Colors.white)),
+        );
+      case 2: // Documents
+        // Bouton pour envoyer un document (onglet EnvoyÃ©s uniquement)
+        if (_documentsTabIndex == 1 && _showSendDocumentCallback != null) {
+          return FloatingActionButton.extended(
+            onPressed: _showSendDocumentCallback,
+            backgroundColor: AppColors.primary,
+            icon: const Icon(Icons.send, color: Colors.white),
+            label: const Text('Envoyer', style: TextStyle(color: Colors.white)),
+          );
+        }
+        return null;
+      case 3: // DÃ©clarations
+        return FloatingActionButton.extended(
+          onPressed: () => _showCreateDeclarationDialog(),
+          backgroundColor: AppColors.primary,
+          icon: const Icon(Icons.add, color: Colors.white),
+          label: const Text('Nouvelle dÃ©claration', style: TextStyle(color: Colors.white)),
+        );
+      default:
+        return null;
+    }
+  }
+
+  /// AppBar
+  PreferredSizeWidget _buildAppBar(AuthProvider authProvider) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    return AppBar(
+      elevation: 0,
+      leading: Builder(
+        builder: (context) => IconButton(
+          icon: Icon(Icons.menu, color: isDark ? Colors.white : Colors.white),
+          onPressed: () => Scaffold.of(context).openDrawer(),
+        ),
+      ),
+      title: Row(
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(6),
+              child: Image.asset(
+                'assets/image.png',
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) {
+                  return const Icon(
+                    Icons.business,
+                    size: 18,
+                    color: AppColors.primary,
+                  );
+                },
+              ),
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Administration',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: isDark ? AppColors.primary : Colors.white,
+                ),
+              ),
+              Text(
+                'Sunlog Conseil',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: isDark ? Colors.white70 : Colors.white70,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+      actions: [
+        IconButton(
+          icon: Icon(Icons.refresh, color: isDark ? Colors.white : Colors.white),
+          onPressed: _loadUsers,
+          tooltip: 'Actualiser',
+        ),
+        IconButton(
+          icon: Icon(Icons.notifications_outlined, color: isDark ? Colors.white : Colors.white),
+          onPressed: () {
+            // TODO: Notifications
+          },
+        ),
+        Padding(
+          padding: const EdgeInsets.only(right: 8),
+          child: CircleAvatar(
+            backgroundColor: AppColors.primary,
+            child: Text(
+              authProvider.currentUser!.fullName.substring(0, 1).toUpperCase(),
+              style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Drawer latÃ©ral
+  Widget _buildDrawer(AuthProvider authProvider) {
+    final user = authProvider.currentUser!;
+    final theme = Theme.of(context);
+    
+    return Drawer(
+      child: Column(
+        children: [
+          // Header
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.fromLTRB(20, 60, 20, 20),
+            decoration: BoxDecoration(
+              color: theme.cardColor,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  radius: 30,
+                  backgroundColor: AppColors.primary,
+                  child: Text(
+                    user.fullName.substring(0, 1).toUpperCase(),
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 24,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  user.fullName,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                Text(
+                  user.email,
+                  style: const TextStyle(
+                    color: Colors.white70,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.primary,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'ADMIN',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          
+          // Menu items
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                _buildDrawerItem(Icons.dashboard, 'Tableau de bord', 0),
+                _buildDrawerItem(Icons.people, 'Gestion utilisateurs', 1),
+                _buildDrawerItem(Icons.folder, 'Documents', 2),
+                _buildDrawerItem(Icons.assignment, 'DÃ©clarations', 3),
+                _buildDrawerItem(Icons.analytics, 'Statistiques', 4),
+                const Divider(),
+                _buildDrawerItem(Icons.settings, 'ParamÃ¨tres', -1),
+              ],
+            ),
+          ),
+          
+          // DÃ©connexion
+          Container(
+            padding: const EdgeInsets.all(16),
+            child: ListTile(
+              leading: const Icon(Icons.logout, color: AppColors.error),
+              title: const Text(
+                'DÃ©connexion',
+                style: TextStyle(color: AppColors.error),
+              ),
+              onTap: () => _handleLogout(authProvider),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(8),
+                side: const BorderSide(color: AppColors.error),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Item du drawer
+  Widget _buildDrawerItem(IconData icon, String title, int index) {
+    final isSelected = _currentIndex == index;
+    
+    return ListTile(
+      leading: Icon(
+        icon,
+        color: isSelected ? AppColors.primary : AppColors.textPrimary,
+      ),
+      title: Text(
+        title,
+        style: TextStyle(
+          color: isSelected ? AppColors.primary : AppColors.textPrimary,
+          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+        ),
+      ),
+      selected: isSelected,
+      selectedTileColor: AppColors.primary.withAlpha(25),
+      onTap: () {
+        Navigator.pop(context);
+        if (index >= 0) {
+          setState(() => _currentIndex = index);
+        } else if (index == -1) {
+          // ParamÃ¨tres
+          Navigator.push(
+            context,
+            MaterialPageRoute(builder: (context) => const AdminSettingsScreen()),
+          );
+        }
+      },
+    );
+  }
+
+  /// DÃ©connexion
+  void _handleLogout(AuthProvider authProvider) async {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('DÃ©connexion'),
+        content: const Text('ÃŠtes-vous sÃ»r de vouloir vous dÃ©connecter ?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              await authProvider.signOut();
+              if (mounted) {
+                Navigator.pushReplacementNamed(context, AppRoutes.login);
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.error,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('DÃ©connexion'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Corps principal
+  Widget _buildBody(AuthProvider authProvider) {
+    switch (_currentIndex) {
+      case 0:
+        return _buildDashboardPage();
+      case 1:
+        return _buildUsersPage();
+      case 2:
+        return _buildDocumentsPage();
+      case 3:
+        return _buildDeclarationsPage();
+      case 4:
+        return _buildStatsPage();
+      default:
+        return _buildDashboardPage();
+    }
+  }
+
+  /// Page Dashboard
+  Widget _buildDashboardPage() {
+    return RefreshIndicator(
+      onRefresh: _loadUsers,
+      child: SingleChildScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // En-tÃªte
+            const Text(
+              'Tableau de bord',
+              style: TextStyle(
+                fontSize: 24,
+                fontWeight: FontWeight.bold,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Vue d\'ensemble de l\'activitÃ©',
+              style: TextStyle(color: AppColors.textSecondary),
+            ),
+            
+            const SizedBox(height: 20),
+            
+            // Statistiques principales
+            _buildMainStats(),
+            
+            const SizedBox(height: 20),
+            
+            // Graphique / ActivitÃ© rÃ©cente
+            _buildRecentActivity(),
+            
+            const SizedBox(height: 20),
+            
+            // Utilisateurs rÃ©cents
+            _buildRecentUsers(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Statistiques principales
+  Widget _buildMainStats() {
+    return GridView.count(
+      crossAxisCount: 2,
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      crossAxisSpacing: 12,
+      mainAxisSpacing: 12,
+      childAspectRatio: 1.5,
+      children: [
+        _buildStatCard('Clients totaux', '$_totalClients', Icons.people, AppColors.primary, 'Total'),
+        _buildStatCard('Premium', '$_premiumClients', Icons.star, AppColors.premium, 'AbonnÃ©s'),
+        _buildStatCard('Basic', '$_basicClients', Icons.person, AppColors.info, 'Standard'),
+        _buildStatCard('Inactifs', '$_inactiveClients', Icons.person_off, AppColors.error, 'DÃ©sactivÃ©s'),
+      ],
+    );
+  }
+
+  /// Carte statistique
+  Widget _buildStatCard(String title, String value, IconData icon, Color color, String subtitle) {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(13),
+            blurRadius: 5,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: color.withAlpha(25),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Icon(icon, color: color, size: 22),
+              ),
+              Text(
+                subtitle,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: subtitle.startsWith('+') ? AppColors.success : theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                value,
+                style: TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: theme.textTheme.bodyLarge?.color,
+                ),
+              ),
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// ActivitÃ© rÃ©cente
+  Widget _buildRecentActivity() {
+    final theme = Theme.of(context);
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(13),
+            blurRadius: 5,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'ActivitÃ© rÃ©cente',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.bold,
+              color: theme.colorScheme.primary,
+            ),
+          ),
+          const SizedBox(height: 16),
+          _buildActivityItem(
+            'Nouveau client',
+            'Entreprise ABC a rejoint la plateforme',
+            Icons.person_add,
+            AppColors.success,
+            'Il y a 2h',
+          ),
+          _buildActivityItem(
+            'Document dÃ©posÃ©',
+            'Client XYZ a dÃ©posÃ© une facture',
+            Icons.upload_file,
+            AppColors.info,
+            'Il y a 4h',
+          ),
+          _buildActivityItem(
+            'DÃ©claration validÃ©e',
+            'TVA Q4 2024 pour Client DEF',
+            Icons.check_circle,
+            AppColors.success,
+            'Il y a 6h',
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Item d'activitÃ©
+  Widget _buildActivityItem(String title, String description, IconData icon, Color color, String time) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: color.withAlpha(25),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(icon, color: color, size: 20),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                Text(
+                  description,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Text(
+            time,
+            style: TextStyle(
+              fontSize: 11,
+              color: AppColors.textSecondary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Utilisateurs rÃ©cents
+  Widget _buildRecentUsers() {
+    final theme = Theme.of(context);
+    final recentClients = _allUsers
+        .where((u) => u.role == UserRole.user)
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    final displayUsers = recentClients.take(3).toList();
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: theme.cardColor,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(13),
+            blurRadius: 5,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Derniers clients',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                  color: theme.colorScheme.primary,
+                ),
+              ),
+              TextButton(
+                onPressed: () => setState(() => _currentIndex = 1),
+                child: const Text('Voir tout'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (_isLoadingUsers)
+            const Center(child: CircularProgressIndicator())
+          else if (displayUsers.isEmpty)
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                'Aucun client pour le moment',
+                style: TextStyle(color: AppColors.textSecondary),
+              ),
+            )
+          else
+            ...displayUsers.map((user) => _buildUserItemSimple(user)),
+        ],
+      ),
+    );
+  }
+
+  /// Item utilisateur simple (pour dashboard)
+  Widget _buildUserItemSimple(UserModel user) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Row(
+        children: [
+          CircleAvatar(
+            backgroundColor: AppColors.primary.withAlpha(25),
+            child: Text(
+              user.fullName.isNotEmpty ? user.fullName.substring(0, 1).toUpperCase() : '?',
+              style: const TextStyle(
+                color: AppColors.primary,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  user.fullName,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w500,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                Text(
+                  user.companyName,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            decoration: BoxDecoration(
+              color: user.isPremium ? AppColors.premium : AppColors.info,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Text(
+              user.isPremium ? 'Premium' : 'Basic',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 10,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              color: user.isActive ? AppColors.success : AppColors.error,
+              shape: BoxShape.circle,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Page Gestion Utilisateurs
+  Widget _buildUsersPage() {
+    final theme = Theme.of(context);
+    return Column(
+      children: [
+        // En-tÃªte avec recherche
+        Container(
+          padding: const EdgeInsets.all(16),
+          color: theme.cardColor,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Gestion des utilisateurs',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                      color: theme.colorScheme.primary,
+                    ),
+                  ),
+                  Text(
+                    '${_filteredUsers.length} / $_totalClients',
+                    style: TextStyle(
+                      color: theme.textTheme.bodyMedium?.color?.withOpacity(0.7),
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _searchController,
+                onChanged: (_) => setState(() => _applyFilters()),
+                decoration: InputDecoration(
+                  hintText: 'Rechercher par nom, email ou entreprise...',
+                  prefixIcon: const Icon(Icons.search),
+                  suffixIcon: _searchController.text.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.clear),
+                        onPressed: () {
+                          _searchController.clear();
+                          setState(() => _applyFilters());
+                        },
+                      )
+                    : null,
+                  filled: true,
+                  fillColor: AppColors.background,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        
+        // Filtres
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          color: Colors.white,
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                _buildFilterChipReal('Tous', 'all', _totalClients),
+                const SizedBox(width: 8),
+                _buildFilterChipReal('Premium', 'premium', _premiumClients),
+                const SizedBox(width: 8),
+                _buildFilterChipReal('Basic', 'basic', _basicClients),
+                const SizedBox(width: 8),
+                _buildFilterChipReal('Inactifs', 'inactive', _inactiveClients),
+              ],
+            ),
+          ),
+        ),
+        
+        const Divider(height: 1),
+        
+        // Liste des utilisateurs
+        Expanded(
+          child: _isLoadingUsers
+            ? const Center(child: CircularProgressIndicator())
+            : _filteredUsers.isEmpty
+              ? _buildEmptyUsersState()
+              : RefreshIndicator(
+                  onRefresh: _loadUsers,
+                  child: ListView.builder(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _filteredUsers.length,
+                    itemBuilder: (context, index) {
+                      return _buildUserCardReal(_filteredUsers[index]);
+                    },
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  /// Chip de filtre avec compteur
+  Widget _buildFilterChipReal(String label, String value, int count) {
+    final isSelected = _filterType == value;
+    return FilterChip(
+      label: Text('$label ($count)'),
+      selected: isSelected,
+      onSelected: (_) {
+        setState(() {
+          _filterType = value;
+          _applyFilters();
+        });
+      },
+      selectedColor: AppColors.primary.withAlpha(40),
+      checkmarkColor: AppColors.primary,
+      labelStyle: TextStyle(
+        color: isSelected ? AppColors.primary : AppColors.textSecondary,
+        fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+      ),
+    );
+  }
+
+  /// Ã‰tat vide
+  Widget _buildEmptyUsersState() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.people_outline,
+            size: 80,
+            color: AppColors.textSecondary.withAlpha(100),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Aucun utilisateur trouvÃ©',
+            style: TextStyle(
+              fontSize: 18,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _searchController.text.isNotEmpty 
+              ? 'Essayez une autre recherche'
+              : 'CrÃ©ez votre premier client',
+            style: TextStyle(
+              fontSize: 14,
+              color: AppColors.textSecondary.withAlpha(150),
+            ),
+          ),
+          const SizedBox(height: 24),
+          ElevatedButton.icon(
+            onPressed: _showCreateUserDialog,
+            icon: const Icon(Icons.person_add),
+            label: const Text('CrÃ©er un client'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Carte utilisateur rÃ©elle
+  Widget _buildUserCardReal(UserModel user) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(13),
+            blurRadius: 5,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        children: [
+          // Avatar
+          CircleAvatar(
+            radius: 24,
+            backgroundColor: AppColors.primary.withAlpha(25),
+            child: Text(
+              user.fullName.isNotEmpty ? user.fullName.substring(0, 1).toUpperCase() : '?',
+              style: const TextStyle(
+                color: AppColors.primary,
+                fontSize: 18,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          
+          // Infos
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        user.fullName,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.textPrimary,
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: user.isPremium ? AppColors.premium : AppColors.info,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        user.isPremium ? 'Premium' : 'Basic',
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  user.companyName,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                Text(
+                  user.email,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          
+          // Status et actions
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: user.isActive ? AppColors.success.withAlpha(25) : AppColors.error.withAlpha(25),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Text(
+                  user.isActive ? 'Actif' : 'Inactif',
+                  style: TextStyle(
+                    color: user.isActive ? AppColors.success : AppColors.error,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              PopupMenuButton<String>(
+                icon: const Icon(Icons.more_vert, color: AppColors.textPrimary),
+                onSelected: (value) => _handleUserActionReal(value, user),
+                itemBuilder: (context) => [
+                  const PopupMenuItem(value: 'view', child: Text('Voir dÃ©tails')),
+                  const PopupMenuItem(value: 'edit', child: Text('Modifier')),
+                  PopupMenuItem(
+                    value: user.isActive ? 'deactivate' : 'activate',
+                    child: Text(user.isActive ? 'DÃ©sactiver' : 'Activer'),
+                  ),
+                  const PopupMenuItem(
+                    value: 'delete',
+                    child: Text('Supprimer', style: TextStyle(color: AppColors.error)),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// GÃ©rer les actions sur un utilisateur rÃ©el
+  void _handleUserActionReal(String action, UserModel user) {
+    switch (action) {
+      case 'view':
+        _showUserDetailsDialog(user);
+        break;
+      case 'edit':
+        _showEditUserDialog(user);
+        break;
+      case 'activate':
+        _toggleUserStatusReal(user, true);
+        break;
+      case 'deactivate':
+        _toggleUserStatusReal(user, false);
+        break;
+      case 'delete':
+        _showDeleteUserDialogReal(user);
+        break;
+    }
+  }
+
+  /// Voir les dÃ©tails d'un utilisateur
+  void _showUserDetailsDialog(UserModel user) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            CircleAvatar(
+              backgroundColor: AppColors.primary.withAlpha(25),
+              child: Text(
+                user.fullName.substring(0, 1).toUpperCase(),
+                style: const TextStyle(color: AppColors.primary, fontWeight: FontWeight.bold),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(user.fullName, style: const TextStyle(fontSize: 18)),
+                  Text(
+                    user.isPremium ? 'Premium' : 'Basic',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: user.isPremium ? AppColors.premium : AppColors.info,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildDetailRow(Icons.email, 'Email', user.email),
+              _buildDetailRow(Icons.business, 'Entreprise', user.companyName),
+              _buildDetailRow(Icons.phone, 'TÃ©lÃ©phone', user.phone ?? 'Non renseignÃ©'),
+              _buildDetailRow(
+                Icons.circle, 
+                'Statut', 
+                user.isActive ? 'Actif' : 'Inactif',
+                color: user.isActive ? AppColors.success : AppColors.error,
+              ),
+              _buildDetailRow(Icons.calendar_today, 'CrÃ©Ã© le', _formatDate(user.createdAt)),
+              if (user.lastLogin != null)
+                _buildDetailRow(Icons.login, 'DerniÃ¨re connexion', _formatDate(user.lastLogin!)),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fermer'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              _showEditUserDialog(user);
+            },
+            icon: const Icon(Icons.edit, size: 18),
+            label: const Text('Modifier'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDetailRow(IconData icon, String label, String value, {Color? color}) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Icon(icon, size: 20, color: color ?? AppColors.textSecondary),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(label, style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                Text(value, style: TextStyle(fontSize: 14, color: color ?? AppColors.textPrimary)),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _formatDate(DateTime date) {
+    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+  }
+
+  /// Modifier un utilisateur
+  void _showEditUserDialog(UserModel user) {
+    final formKey = GlobalKey<FormState>();
+    final fullNameController = TextEditingController(text: user.fullName);
+    final companyController = TextEditingController(text: user.companyName);
+    final phoneController = TextEditingController(text: user.phone ?? '');
+    String selectedType = user.subscriptionType;
+    bool isUpdating = false;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Text('Modifier ${user.fullName}'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: fullNameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Nom complet *',
+                      prefixIcon: Icon(Icons.person),
+                    ),
+                    validator: (v) => v?.isEmpty ?? true ? 'Requis' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    initialValue: user.email,
+                    decoration: const InputDecoration(
+                      labelText: 'Email',
+                      prefixIcon: Icon(Icons.email),
+                    ),
+                    enabled: false,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: companyController,
+                    decoration: const InputDecoration(
+                      labelText: 'Entreprise *',
+                      prefixIcon: Icon(Icons.business),
+                    ),
+                    validator: (v) => v?.isEmpty ?? true ? 'Requis' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: phoneController,
+                    decoration: const InputDecoration(
+                      labelText: 'TÃ©lÃ©phone',
+                      prefixIcon: Icon(Icons.phone),
+                    ),
+                    keyboardType: TextInputType.phone,
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: selectedType,
+                    decoration: const InputDecoration(
+                      labelText: 'Type d\'abonnement',
+                      prefixIcon: Icon(Icons.card_membership),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: SubscriptionType.basic, child: Text('Basic')),
+                      DropdownMenuItem(value: SubscriptionType.premium, child: Text('Premium')),
+                    ],
+                    onChanged: (v) => setDialogState(() => selectedType = v!),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isUpdating ? null : () => Navigator.pop(context),
+              child: const Text('Annuler'),
+            ),
+            ElevatedButton.icon(
+              onPressed: isUpdating ? null : () async {
+                if (formKey.currentState!.validate()) {
+                  setDialogState(() => isUpdating = true);
+                  
+                  try {
+                    final updatedUser = user.copyWith(
+                      fullName: fullNameController.text.trim(),
+                      companyName: companyController.text.trim(),
+                      phone: phoneController.text.trim().isNotEmpty ? phoneController.text.trim() : null,
+                      subscriptionType: selectedType,
+                      updatedAt: DateTime.now(),
+                    );
+
+                    await _databaseService.updateUser(updatedUser);
+                    
+                    Navigator.pop(context);
+                    await _loadUsers();
+                    
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('${fullNameController.text} modifiÃ© avec succÃ¨s'),
+                          backgroundColor: AppColors.success,
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    setDialogState(() => isUpdating = false);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+                    );
+                  }
+                }
+              },
+              icon: isUpdating 
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.save),
+              label: Text(isUpdating ? 'Enregistrement...' : 'Enregistrer'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Activer/DÃ©sactiver un utilisateur
+  Future<void> _toggleUserStatusReal(UserModel user, bool activate) async {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Text(activate ? 'Activer le compte' : 'DÃ©sactiver le compte'),
+        content: Text('Voulez-vous ${activate ? "activer" : "dÃ©sactiver"} le compte de ${user.fullName} ?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              
+              try {
+                final updatedUser = user.copyWith(
+                  isActive: activate,
+                  updatedAt: DateTime.now(),
+                );
+                await _databaseService.updateUser(updatedUser);
+                await _loadUsers();
+                
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('${user.fullName} ${activate ? "activÃ©" : "dÃ©sactivÃ©"}'),
+                      backgroundColor: activate ? AppColors.success : AppColors.warning,
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+                  );
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: activate ? AppColors.success : AppColors.warning,
+              foregroundColor: Colors.white,
+            ),
+            child: Text(activate ? 'Activer' : 'DÃ©sactiver'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Supprimer un utilisateur (rÃ©el)
+  void _showDeleteUserDialogReal(UserModel user) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Supprimer le compte'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Voulez-vous vraiment supprimer le compte de ${user.fullName} ?'),
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppColors.error.withAlpha(20),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Row(
+                children: [
+                  Icon(Icons.warning, color: AppColors.error, size: 20),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Cette action est irrÃ©versible.',
+                      style: TextStyle(fontSize: 12, color: AppColors.error),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              
+              try {
+                await _databaseService.deleteUser(user.uid);
+                await _loadUsers();
+                
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      content: Text('${user.fullName} supprimÃ©'),
+                      backgroundColor: AppColors.error,
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+                  );
+                }
+              }
+            },
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.error,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Supprimer'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Dialogue crÃ©ation utilisateur (avec Firebase)
+  void _showCreateUserDialog() {
+    final formKey = GlobalKey<FormState>();
+    final emailController = TextEditingController();
+    final passwordController = TextEditingController(text: 'Client123!');
+    final fullNameController = TextEditingController();
+    final companyController = TextEditingController();
+    final phoneController = TextEditingController();
+    String selectedType = SubscriptionType.basic;
+    bool isCreating = false;
+
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: const Text('Nouveau client'),
+          content: SingleChildScrollView(
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextFormField(
+                    controller: fullNameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Nom complet *',
+                      prefixIcon: Icon(Icons.person),
+                    ),
+                    validator: (v) => v?.isEmpty ?? true ? 'Requis' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: emailController,
+                    decoration: const InputDecoration(
+                      labelText: 'Email *',
+                      prefixIcon: Icon(Icons.email),
+                    ),
+                    keyboardType: TextInputType.emailAddress,
+                    validator: (v) {
+                      if (v?.isEmpty ?? true) return 'Requis';
+                      if (!RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$').hasMatch(v!)) {
+                        return 'Email invalide';
+                      }
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: passwordController,
+                    decoration: const InputDecoration(
+                      labelText: 'Mot de passe *',
+                      prefixIcon: Icon(Icons.lock),
+                      helperText: 'Par dÃ©faut: Client123!',
+                    ),
+                    validator: (v) {
+                      if (v?.isEmpty ?? true) return 'Requis';
+                      if (v!.length < 6) return 'Min 6 caractÃ¨res';
+                      return null;
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: companyController,
+                    decoration: const InputDecoration(
+                      labelText: 'Entreprise *',
+                      prefixIcon: Icon(Icons.business),
+                    ),
+                    validator: (v) => v?.isEmpty ?? true ? 'Requis' : null,
+                  ),
+                  const SizedBox(height: 12),
+                  TextFormField(
+                    controller: phoneController,
+                    decoration: const InputDecoration(
+                      labelText: 'TÃ©lÃ©phone',
+                      prefixIcon: Icon(Icons.phone),
+                    ),
+                    keyboardType: TextInputType.phone,
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    value: selectedType,
+                    decoration: const InputDecoration(
+                      labelText: 'Type d\'abonnement',
+                      prefixIcon: Icon(Icons.card_membership),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: SubscriptionType.basic, child: Text('Basic')),
+                      DropdownMenuItem(value: SubscriptionType.premium, child: Text('Premium')),
+                    ],
+                    onChanged: (v) => setDialogState(() => selectedType = v!),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: isCreating ? null : () => Navigator.pop(context),
+              child: const Text('Annuler'),
+            ),
+            ElevatedButton.icon(
+              onPressed: isCreating ? null : () async {
+                if (formKey.currentState!.validate()) {
+                  setDialogState(() => isCreating = true);
+                  
+                  try {
+                    // CrÃ©er le profil dans la base de donnÃ©es avec un UID temporaire
+                    // Note: En production, vous devriez utiliser Firebase Admin SDK
+                    final tempUid = 'user_${DateTime.now().millisecondsSinceEpoch}';
+                    
+                    final newUser = UserModel(
+                      uid: tempUid,
+                      email: emailController.text.trim(),
+                      fullName: fullNameController.text.trim(),
+                      companyName: companyController.text.trim(),
+                      role: UserRole.user,
+                      subscriptionType: selectedType,
+                      phone: phoneController.text.trim().isNotEmpty ? phoneController.text.trim() : null,
+                      createdAt: DateTime.now(),
+                      updatedAt: DateTime.now(),
+                    );
+
+                    await _databaseService.createUser(newUser);
+                    
+                    Navigator.pop(context);
+                    await _loadUsers();
+                    
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text('${fullNameController.text} crÃ©Ã© avec succÃ¨s'),
+                          backgroundColor: AppColors.success,
+                        ),
+                      );
+                    }
+                  } catch (e) {
+                    setDialogState(() => isCreating = false);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+                    );
+                  }
+                }
+              },
+              icon: isCreating 
+                ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                : const Icon(Icons.add),
+              label: Text(isCreating ? 'CrÃ©ation...' : 'CrÃ©er'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Page Documents avec onglets (ReÃ§us / EnvoyÃ©s)
+  Widget _buildDocumentsPage() {
+    return Column(
+      children: [
+        // Onglets ReÃ§us / EnvoyÃ©s
+        Container(
+          color: Colors.white,
+          child: Row(
+            children: [
+              Expanded(
+                child: InkWell(
+                  onTap: () => setState(() {
+                    _documentsTabIndex = 0;
+                    _showSendDocumentCallback = null;
+                  }),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: _documentsTabIndex == 0 ? AppColors.primary : Colors.transparent,
+                          width: 3,
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.download,
+                          color: _documentsTabIndex == 0 ? AppColors.primary : AppColors.textSecondary,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'ReÃ§us des clients',
+                          style: TextStyle(
+                            fontWeight: _documentsTabIndex == 0 ? FontWeight.bold : FontWeight.normal,
+                            color: _documentsTabIndex == 0 ? AppColors.primary : AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              Expanded(
+                child: InkWell(
+                  onTap: () => setState(() => _documentsTabIndex = 1),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 16),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: _documentsTabIndex == 1 ? AppColors.primary : Colors.transparent,
+                          width: 3,
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.upload,
+                          color: _documentsTabIndex == 1 ? AppColors.primary : AppColors.textSecondary,
+                          size: 20,
+                        ),
+                        const SizedBox(width: 8),
+                        Text(
+                          'EnvoyÃ©s aux clients',
+                          style: TextStyle(
+                            fontWeight: _documentsTabIndex == 1 ? FontWeight.bold : FontWeight.normal,
+                            color: _documentsTabIndex == 1 ? AppColors.primary : AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        // Contenu selon l'onglet
+        Expanded(
+          child: _documentsTabIndex == 0
+            ? _buildReceivedDocumentsTab()
+            : AdminSentDocumentsWidget(
+                onSendCallbackReady: (callback) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted) {
+                      setState(() => _showSendDocumentCallback = callback);
+                    }
+                  });
+                },
+              ),
+        ),
+      ],
+    );
+  }
+
+  /// Onglet Documents reÃ§us des clients
+  Widget _buildReceivedDocumentsTab() {
+    return Column(
+      children: [
+        // En-tÃªte avec stats
+        _buildDocumentStats(),
+        // Barre de recherche
+        _buildDocumentSearchBar(),
+        // Liste des documents
+        Expanded(
+          child: _isLoadingDocuments
+              ? const Center(child: CircularProgressIndicator())
+              : _filteredDocuments.isEmpty
+                  ? _buildEmptyDocumentsState()
+                  : RefreshIndicator(
+                      onRefresh: _loadDocuments,
+                      child: ListView.builder(
+                        padding: const EdgeInsets.all(16),
+                        itemCount: _filteredDocuments.length,
+                        itemBuilder: (context, index) {
+                          return _buildAdminDocumentCard(_filteredDocuments[index]);
+                        },
+                      ),
+                    ),
+        ),
+      ],
+    );
+  }
+
+  /// Barre de recherche pour les documents
+  Widget _buildDocumentSearchBar() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: TextField(
+        controller: _documentSearchController,
+        decoration: InputDecoration(
+          hintText: 'Rechercher par nom, client, sociÃ©tÃ©, catÃ©gorie...',
+          prefixIcon: const Icon(Icons.search),
+          suffixIcon: _documentSearchQuery.isNotEmpty
+              ? IconButton(
+                  icon: const Icon(Icons.clear),
+                  onPressed: () {
+                    _documentSearchController.clear();
+                    setState(() {
+                      _documentSearchQuery = '';
+                      _applyDocumentFilters();
+                    });
+                  },
+                )
+              : null,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.grey.shade300),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.grey.shade300),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: AppColors.primary),
+          ),
+          filled: true,
+          fillColor: Colors.white,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        ),
+        onChanged: (value) {
+          setState(() {
+            _documentSearchQuery = value;
+            _applyDocumentFilters();
+          });
+        },
+      ),
+    );
+  }
+
+  Widget _buildDocumentStats() {
+    return Container(
+      margin: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(13),
+            blurRadius: 5,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceAround,
+        children: [
+          _buildDocStatItem('En attente', _pendingDocuments, Colors.orange),
+          _buildDocStatItem('ValidÃ©s', _validatedDocuments, AppColors.success),
+          _buildDocStatItem('RejetÃ©s', _rejectedDocuments, AppColors.error),
+          _buildDocStatItem('Total', _allDocuments.length, AppColors.primary),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDocStatItem(String label, int count, Color color) {
+    return Column(
+      children: [
+        Text(
+          '$count',
+          style: TextStyle(
+            fontSize: 24,
+            fontWeight: FontWeight.bold,
+            color: color,
+          ),
+        ),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 12,
+            color: AppColors.textSecondary,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEmptyDocumentsState() {
+    return Center(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(
+            Icons.folder_open,
+            size: 80,
+            color: AppColors.textSecondary.withAlpha(100),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            'Aucun document',
+            style: TextStyle(
+              fontSize: 18,
+              color: AppColors.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Les documents clients apparaÃ®tront ici',
+            style: TextStyle(color: Colors.grey),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAdminDocumentCard(DocumentModel document) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(12),
+        border: document.status == DocumentStatus.pending
+            ? Border.all(color: Colors.orange, width: 2)
+            : null,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(13),
+            blurRadius: 5,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ListTile(
+            contentPadding: const EdgeInsets.all(16),
+            leading: Container(
+              width: 50,
+              height: 50,
+              decoration: BoxDecoration(
+                color: AppColors.primary.withAlpha(25),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Center(
+                child: Text(
+                  document.fileIcon,
+                  style: const TextStyle(fontSize: 24),
+                ),
+              ),
+            ),
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    document.originalName,
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                _buildDocStatusBadge(document.status),
+              ],
+            ),
+            trailing: PopupMenuButton<String>(
+              icon: const Icon(Icons.more_vert),
+              onSelected: (value) {
+                switch (value) {
+                  case 'download':
+                    _downloadDocumentAdmin(document);
+                    break;
+                  case 'delete':
+                    _confirmDeleteDocument(document);
+                    break;
+                  case 'view':
+                    _showDocumentDetails(document);
+                    break;
+                }
+              },
+              itemBuilder: (context) => [
+                const PopupMenuItem(
+                  value: 'view',
+                  child: ListTile(
+                    leading: Icon(Icons.visibility),
+                    title: Text('Voir'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'download',
+                  child: ListTile(
+                    leading: Icon(Icons.download),
+                    title: Text('TÃ©lÃ©charger'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                  ),
+                ),
+                const PopupMenuItem(
+                  value: 'delete',
+                  child: ListTile(
+                    leading: Icon(Icons.delete, color: AppColors.error),
+                    title: Text('Supprimer', style: TextStyle(color: AppColors.error)),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                  ),
+                ),
+              ],
+            ),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    const Icon(Icons.person, size: 14, color: Colors.grey),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        '${document.userName} - ${document.companyName}',
+                        style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Text(
+                      '${document.category.icon} ${document.category.label}',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                    const SizedBox(width: 12),
+                    Text(
+                      document.formattedSize,
+                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                    const Spacer(),
+                    Text(
+                      _formatDocDate(document.uploadedAt),
+                      style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+                    ),
+                  ],
+                ),
+                if (document.description != null) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    document.description!,
+                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary, fontStyle: FontStyle.italic),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ],
+            ),
+          ),
+          // Actions pour documents en attente
+          if (document.status == DocumentStatus.pending)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppColors.background,
+                borderRadius: const BorderRadius.only(
+                  bottomLeft: Radius.circular(12),
+                  bottomRight: Radius.circular(12),
+                ),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  OutlinedButton.icon(
+                    onPressed: () => _showDocumentDetails(document),
+                    icon: const Icon(Icons.visibility, size: 18),
+                    label: const Text('Voir'),
+                  ),
+                  const SizedBox(width: 8),
+                  OutlinedButton.icon(
+                    onPressed: () => _showRejectDialog(document),
+                    icon: const Icon(Icons.close, size: 18, color: AppColors.error),
+                    label: const Text('Rejeter', style: TextStyle(color: AppColors.error)),
+                    style: OutlinedButton.styleFrom(
+                      side: const BorderSide(color: AppColors.error),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  ElevatedButton.icon(
+                    onPressed: () => _validateDocument(document),
+                    icon: const Icon(Icons.check, size: 18),
+                    label: const Text('Valider'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.success,
+                      foregroundColor: Colors.white,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDocStatusBadge(DocumentStatus status) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: Color(status.colorValue).withAlpha(25),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: Text(
+        status.label,
+        style: TextStyle(
+          fontSize: 10,
+          fontWeight: FontWeight.bold,
+          color: Color(status.colorValue),
+        ),
+      ),
+    );
+  }
+
+  String _formatDocDate(DateTime date) {
+    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+  }
+
+  void _showDocumentDetails(DocumentModel document) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Text(document.fileIcon, style: const TextStyle(fontSize: 24)),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                document.originalName,
+                style: const TextStyle(fontSize: 16),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _buildDocDetailRow('Client', document.userName),
+              _buildDocDetailRow('SociÃ©tÃ©', document.companyName),
+              _buildDocDetailRow('CatÃ©gorie', '${document.category.icon} ${document.category.label}'),
+              _buildDocDetailRow('Taille', document.formattedSize),
+              _buildDocDetailRow('Type', document.fileType.toUpperCase()),
+              _buildDocDetailRow('Statut', document.status.label),
+              _buildDocDetailRow('DÃ©posÃ© le', _formatDocDate(document.uploadedAt)),
+              if (document.description != null)
+                _buildDocDetailRow('Description', document.description!),
+              if (document.adminComment != null)
+                _buildDocDetailRow('Commentaire', document.adminComment!),
+              if (document.processedAt != null)
+                _buildDocDetailRow('TraitÃ© le', _formatDocDate(document.processedAt!)),
+              if (document.processedBy != null)
+                _buildDocDetailRow('TraitÃ© par', document.processedBy!),
+            ],
+          ),
+        ),
+        actions: [
+          // Bouton Supprimer
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              _confirmDeleteDocument(document);
+            },
+            icon: const Icon(Icons.delete, size: 18, color: AppColors.error),
+            label: const Text('Supprimer', style: TextStyle(color: AppColors.error)),
+          ),
+          TextButton.icon(
+            onPressed: () => _downloadDocumentAdmin(document),
+            icon: const Icon(Icons.download, size: 18),
+            label: const Text('TÃ©lÃ©charger'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fermer'),
+          ),
+          if (document.status == DocumentStatus.pending) ...[
+            ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _showRejectDialog(document);
+              },
+              icon: const Icon(Icons.close, size: 18),
+              label: const Text('Rejeter'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.error,
+                foregroundColor: Colors.white,
+              ),
+            ),
+            ElevatedButton.icon(
+              onPressed: () {
+                Navigator.pop(context);
+                _validateDocument(document);
+              },
+              icon: const Icon(Icons.check, size: 18),
+              label: const Text('Valider'),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.success,
+                foregroundColor: Colors.white,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDocDetailRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 100,
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              value,
+              style: const TextStyle(fontSize: 14),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _validateDocument(DocumentModel document) async {
+    final authProvider = Provider.of<AuthProvider>(context, listen: false);
+    final adminUser = authProvider.currentUser;
+    
+    try {
+      await _documentService.updateDocumentStatus(
+        documentId: document.id,
+        status: DocumentStatus.validated,
+        adminComment: 'Document validÃ©',
+        processedBy: adminUser?.fullName ?? 'Admin',
+      );
+      
+      await _loadDocuments();
+      
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Document validÃ© avec succÃ¨s'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+        );
+      }
+    }
+  }
+
+  void _showRejectDialog(DocumentModel document) {
+    final commentController = TextEditingController();
+    
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Text('Rejeter le document'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Voulez-vous rejeter "${document.originalName}" ?'),
+            const SizedBox(height: 16),
+            TextField(
+              controller: commentController,
+              decoration: const InputDecoration(
+                labelText: 'Raison du rejet',
+                hintText: 'Expliquez la raison du rejet...',
+                prefixIcon: Icon(Icons.comment),
+              ),
+              maxLines: 3,
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton.icon(
+            onPressed: () async {
+              if (commentController.text.isEmpty) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Veuillez indiquer la raison du rejet'),
+                    backgroundColor: AppColors.error,
+                  ),
+                );
+                return;
+              }
+              
+              Navigator.pop(context);
+              
+              final authProvider = Provider.of<AuthProvider>(context, listen: false);
+              final adminUser = authProvider.currentUser;
+              
+              try {
+                await _documentService.updateDocumentStatus(
+                  documentId: document.id,
+                  status: DocumentStatus.rejected,
+                  adminComment: commentController.text,
+                  processedBy: adminUser?.fullName ?? 'Admin',
+                );
+                
+                await _loadDocuments();
+                
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Document rejetÃ©'),
+                      backgroundColor: AppColors.error,
+                    ),
+                  );
+                }
+              } catch (e) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+                  );
+                }
+              }
+            },
+            icon: const Icon(Icons.close, size: 18),
+            label: const Text('Rejeter'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: AppColors.error,
+              foregroundColor: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// TÃ©lÃ©charger un document (Admin)
+  Future<void> _downloadDocumentAdmin(DocumentModel document) async {
+    // Afficher un indicateur de chargement
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Row(
+          children: [
+            SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+            SizedBox(width: 12),
+            Text('TÃ©lÃ©chargement en cours...'),
+          ],
+        ),
+        duration: Duration(seconds: 2),
+      ),
+    );
+
+    try {
+      final data = await _documentService.getFileData(document.id);
+      if (data == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Fichier non trouvÃ©'), backgroundColor: AppColors.error),
+          );
+        }
+        return;
+      }
+      
+      if (kIsWeb) {
+        // Pour le web - tÃ©lÃ©charger le fichier avec html.Blob
+        final mimeType = FileDownloadHelper.getMimeType(document.originalName);
+        final blob = html.Blob([data], mimeType);
+        final url = html.Url.createObjectUrlFromBlob(blob);
+        
+        final anchor = html.AnchorElement(href: url)
+          ..setAttribute('download', document.originalName)
+          ..style.display = 'none';
+        html.document.body?.append(anchor);
+        anchor.click();
+        anchor.remove();
+        html.Url.revokeObjectUrl(url);
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Document "${document.originalName}" tÃ©lÃ©chargÃ©'),
+              backgroundColor: AppColors.success,
+            ),
+          );
+        }
+      } else {
+        // Pour mobile/desktop, sauvegarder le fichier
+        final directory = await getApplicationDocumentsDirectory();
+        final filePath = '${directory.path}/${document.originalName}';
+        final file = File(filePath);
+        await file.writeAsBytes(data);
+        
+        // Ouvrir le fichier
+        await OpenFile.open(filePath);
+        
+        if (mounted) {
+          ScaffoldMessenger.of(context).hideCurrentSnackBar();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Document "${document.originalName}" tÃ©lÃ©chargÃ©'),
+              backgroundColor: AppColors.success,
+              action: SnackBarAction(
+                label: 'Ouvrir',
+                textColor: Colors.white,
+                onPressed: () => OpenFile.open(filePath),
+              ),
+            ),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+        );
+      }
+    }
+  }
+
+  /// Confirmer suppression document
+  void _confirmDeleteDocument(DocumentModel document) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning, color: AppColors.error),
+            SizedBox(width: 8),
+            Text('Supprimer le document'),
+          ],
+        ),
+        content: Text(
+          'ÃŠtes-vous sÃ»r de vouloir supprimer "${document.originalName}" ?\n\nCette action est irrÃ©versible.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              await _deleteDocument(document);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error),
+            child: const Text('Supprimer', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Supprimer un document
+  Future<void> _deleteDocument(DocumentModel document) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Suppression en cours...'), duration: Duration(seconds: 1)),
+      );
+
+      await _documentService.deleteDocument(document.id);
+      await _loadDocuments();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Document supprimÃ©'), backgroundColor: AppColors.success),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+        );
+      }
+    }
+  }
+
+  /// Page DÃ©clarations Admin
+  Widget _buildDeclarationsPage() {
+    return RefreshIndicator(
+      onRefresh: _loadDeclarations,
+      child: Column(
+        children: [
+          // En-tÃªte et filtres
+          Container(
+            padding: const EdgeInsets.all(16),
+            color: Colors.white,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Gestion des DÃ©clarations',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                
+                // Stats rapides
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      _buildDeclarationStatChip('En attente', _pendingDeclarations, AppColors.warning),
+                      const SizedBox(width: 8),
+                      _buildDeclarationStatChip('En cours', _inProgressDeclarations, AppColors.info),
+                      const SizedBox(width: 8),
+                      _buildDeclarationStatChip('En retard', _overdueDeclarations, AppColors.error),
+                      const SizedBox(width: 8),
+                      _buildDeclarationStatChip('TerminÃ©es', _completedDeclarations, AppColors.success),
+                    ],
+                  ),
+                ),
+                
+                const SizedBox(height: 16),
+                
+                // Filtres
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _declarationFilterStatus,
+                        decoration: InputDecoration(
+                          labelText: 'Statut',
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'all', child: Text('Tous')),
+                          DropdownMenuItem(value: 'pending', child: Text('En attente')),
+                          DropdownMenuItem(value: 'in_progress', child: Text('En cours')),
+                          DropdownMenuItem(value: 'submitted', child: Text('Soumis')),
+                          DropdownMenuItem(value: 'completed', child: Text('TerminÃ©')),
+                        ],
+                        onChanged: (value) {
+                          setState(() {
+                            _declarationFilterStatus = value!;
+                            _applyDeclarationFilters();
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: _declarationFilterType,
+                        decoration: InputDecoration(
+                          labelText: 'Type',
+                          isDense: true,
+                          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        items: const [
+                          DropdownMenuItem(value: 'all', child: Text('Tous')),
+                          DropdownMenuItem(value: 'tva', child: Text('TVA')),
+                          DropdownMenuItem(value: 'urssaf', child: Text('URSSAF')),
+                          DropdownMenuItem(value: 'is', child: Text('IS')),
+                          DropdownMenuItem(value: 'ir', child: Text('IR')),
+                          DropdownMenuItem(value: 'cfe', child: Text('CFE')),
+                          DropdownMenuItem(value: 'bilan', child: Text('Bilan')),
+                        ],
+                        onChanged: (value) {
+                          setState(() {
+                            _declarationFilterType = value!;
+                            _applyDeclarationFilters();
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          
+          const Divider(height: 1),
+          
+          // Liste des dÃ©clarations
+          Expanded(
+            child: _isLoadingDeclarations
+              ? const Center(child: CircularProgressIndicator())
+              : _filteredDeclarations.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(Icons.assignment_outlined, size: 64, color: AppColors.textSecondary.withAlpha(100)),
+                        const SizedBox(height: 16),
+                        const Text(
+                          'Aucune dÃ©claration trouvÃ©e',
+                          style: TextStyle(color: AppColors.textSecondary),
+                        ),
+                      ],
+                    ),
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.all(16),
+                    itemCount: _filteredDeclarations.length,
+                    itemBuilder: (context, index) {
+                      final declaration = _filteredDeclarations[index];
+                      return _buildAdminDeclarationCard(declaration);
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Chip pour statistique dÃ©claration
+  Widget _buildDeclarationStatChip(String label, int count, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      decoration: BoxDecoration(
+        color: color.withAlpha(25),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: color.withAlpha(100)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$count',
+            style: TextStyle(
+              fontWeight: FontWeight.bold,
+              color: color,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Carte dÃ©claration admin
+  Widget _buildAdminDeclarationCard(DeclarationModel declaration) {
+    // Trouver le nom du client
+    final client = _allUsers.firstWhere(
+      (u) => u.uid == declaration.userId,
+      orElse: () => UserModel(
+        uid: declaration.userId,
+        email: 'inconnu@email.com',
+        fullName: 'Client inconnu',
+        companyName: '',
+        phone: '',
+        role: UserRole.user,
+        subscriptionType: SubscriptionType.basic,
+        isActive: true,
+        createdAt: DateTime.now(),
+        updatedAt: DateTime.now(),
+        lastLogin: DateTime.now(),
+      ),
+    );
+
+    final isOverdue = declaration.isOverdue;
+    final daysUntilDue = declaration.daysUntilDue;
+    final typeColor = _getDeclarationTypeColor(declaration.type);
+    final typeIcon = _getDeclarationTypeIcon(declaration.type);
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: isOverdue 
+          ? const BorderSide(color: AppColors.error, width: 1.5)
+          : BorderSide.none,
+      ),
+      child: InkWell(
+        onTap: () => _showDeclarationDetailsDialog(declaration, client),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // En-tÃªte avec type et statut
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: typeColor.withAlpha(25),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(
+                      typeIcon,
+                      color: typeColor,
+                      size: 24,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          declaration.type.label,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 16,
+                          ),
+                        ),
+                        Text(
+                          declaration.period,
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 13,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _buildStatusBadge(declaration.status, isOverdue),
+                ],
+              ),
+              
+              const SizedBox(height: 12),
+              const Divider(),
+              const SizedBox(height: 8),
+              
+              // Infos client
+              Row(
+                children: [
+                  const Icon(Icons.person_outline, size: 16, color: AppColors.textSecondary),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      client.fullName,
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  if (client.companyName.isNotEmpty) ...[
+                    const Icon(Icons.business, size: 16, color: AppColors.textSecondary),
+                    const SizedBox(width: 6),
+                    Text(
+                      client.companyName,
+                      style: TextStyle(fontSize: 13, color: AppColors.textSecondary),
+                    ),
+                  ],
+                ],
+              ),
+              
+              const SizedBox(height: 8),
+              
+              // Date d'Ã©chÃ©ance
+              Row(
+                children: [
+                  Icon(
+                    Icons.event,
+                    size: 16,
+                    color: isOverdue ? AppColors.error : AppColors.textSecondary,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'Ã‰chÃ©ance: ${_formatDate(declaration.dueDate)}',
+                    style: TextStyle(
+                      fontSize: 13,
+                      color: isOverdue ? AppColors.error : AppColors.textSecondary,
+                      fontWeight: isOverdue ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (isOverdue)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: AppColors.error.withAlpha(25),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        'Retard ${-daysUntilDue} jours',
+                        style: const TextStyle(
+                          color: AppColors.error,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    )
+                  else if (daysUntilDue <= 7 && daysUntilDue > 0)
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: AppColors.warning.withAlpha(25),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        'Dans $daysUntilDue jours',
+                        style: const TextStyle(
+                          color: AppColors.warning,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              
+              const SizedBox(height: 12),
+              
+              // Boutons d'action
+              if (declaration.status == DeclarationStatus.completed || 
+                  declaration.status == DeclarationStatus.submitted)
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton.icon(
+                    onPressed: () => _downloadDeclarationAdmin(declaration),
+                    icon: Icon(declaration.hasFile ? Icons.download : Icons.description),
+                    label: Text(declaration.hasFile ? 'TÃ©lÃ©charger fichier' : 'TÃ©lÃ©charger rÃ©capitulatif'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Badge de statut
+  Widget _buildStatusBadge(DeclarationStatus status, bool isOverdue) {
+    Color color;
+    String text;
+    
+    if (isOverdue && status != DeclarationStatus.completed) {
+      color = AppColors.error;
+      text = 'En retard';
+    } else {
+      switch (status) {
+        case DeclarationStatus.pending:
+          color = AppColors.warning;
+          text = 'En attente';
+          break;
+        case DeclarationStatus.inProgress:
+          color = AppColors.info;
+          text = 'En cours';
+          break;
+        case DeclarationStatus.submitted:
+          color = AppColors.primary;
+          text = 'Soumis';
+          break;
+        case DeclarationStatus.completed:
+          color = AppColors.success;
+          text = 'TerminÃ©';
+          break;
+        case DeclarationStatus.overdue:
+          color = AppColors.error;
+          text = 'En retard';
+          break;
+      }
+    }
+    
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withAlpha(25),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: color.withAlpha(100)),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color,
+          fontSize: 11,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+    );
+  }
+
+  /// Obtenir la couleur pour un type de dÃ©claration
+  Color _getDeclarationTypeColor(DeclarationType type) {
+    switch (type) {
+      case DeclarationType.tva:
+        return AppColors.primary;
+      case DeclarationType.urssaf:
+        return AppColors.info;
+      case DeclarationType.impotSociete:
+        return const Color(0xFF9C27B0);
+      case DeclarationType.impotRevenu:
+        return AppColors.warning;
+      case DeclarationType.cfe:
+        return const Color(0xFF795548);
+      case DeclarationType.cvae:
+        return const Color(0xFF607D8B);
+      case DeclarationType.das2:
+        return const Color(0xFF009688);
+      case DeclarationType.bilan:
+        return AppColors.success;
+      case DeclarationType.liasse:
+        return const Color(0xFFFF5722);
+      case DeclarationType.other:
+        return AppColors.textSecondary;
+    }
+  }
+
+  /// Obtenir l'icÃ´ne pour un type de dÃ©claration
+  IconData _getDeclarationTypeIcon(DeclarationType type) {
+    switch (type) {
+      case DeclarationType.tva:
+        return Icons.receipt_long;
+      case DeclarationType.urssaf:
+        return Icons.business;
+      case DeclarationType.impotSociete:
+        return Icons.account_balance;
+      case DeclarationType.impotRevenu:
+        return Icons.person;
+      case DeclarationType.cfe:
+        return Icons.factory;
+      case DeclarationType.cvae:
+        return Icons.trending_up;
+      case DeclarationType.das2:
+        return Icons.description;
+      case DeclarationType.bilan:
+        return Icons.assessment;
+      case DeclarationType.liasse:
+        return Icons.folder_copy;
+      case DeclarationType.other:
+        return Icons.article;
+    }
+  }
+
+  /// Dialog dÃ©tails dÃ©claration
+  void _showDeclarationDetailsDialog(DeclarationModel declaration, UserModel client) {
+    final typeColor = _getDeclarationTypeColor(declaration.type);
+    final typeIcon = _getDeclarationTypeIcon(declaration.type);
+    
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: typeColor.withAlpha(25),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Icon(typeIcon, color: typeColor),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(declaration.type.label, style: const TextStyle(fontSize: 16)),
+                  Text(
+                    declaration.period,
+                    style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Infos client
+              _buildInfoRow(Icons.person, 'Client', client.fullName),
+              if (client.companyName.isNotEmpty)
+                _buildInfoRow(Icons.business, 'Entreprise', client.companyName),
+              _buildInfoRow(Icons.email, 'Email', client.email),
+              
+              const Divider(height: 24),
+              
+              // Infos dÃ©claration
+              _buildInfoRow(Icons.event, 'Ã‰chÃ©ance', _formatDate(declaration.dueDate)),
+              _buildInfoRow(Icons.euro, 'Montant', declaration.amount != null 
+                ? '${declaration.amount!.toStringAsFixed(2)} â‚¬' 
+                : 'Non dÃ©fini'),
+              _buildInfoRow(Icons.flag, 'Statut', declaration.status.label),
+              
+              if (declaration.notes != null && declaration.notes!.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                const Text(
+                  'Notes:',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  declaration.notes!,
+                  style: TextStyle(color: AppColors.textSecondary),
+                ),
+              ],
+              
+              const SizedBox(height: 20),
+              
+              // Changer le statut
+              const Text(
+                'Mettre Ã  jour le statut:',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: DeclarationStatus.values.where((s) => s != DeclarationStatus.overdue).map((status) {
+                  final isSelected = declaration.status == status;
+                  return ChoiceChip(
+                    label: Text(status.label),
+                    selected: isSelected,
+                    onSelected: isSelected ? null : (selected) {
+                      Navigator.pop(context);
+                      _updateDeclarationStatus(declaration, status);
+                    },
+                    selectedColor: AppColors.primary.withAlpha(50),
+                    labelStyle: TextStyle(
+                      color: isSelected ? AppColors.primary : AppColors.textPrimary,
+                      fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          // Bouton Supprimer
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              _confirmDeleteDeclaration(declaration);
+            },
+            icon: const Icon(Icons.delete, color: AppColors.error, size: 18),
+            label: const Text('Supprimer', style: TextStyle(color: AppColors.error)),
+          ),
+          // Bouton Modifier
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(context);
+              _showEditDeclarationDialog(declaration);
+            },
+            icon: const Icon(Icons.edit, color: AppColors.info, size: 18),
+            label: const Text('Modifier', style: TextStyle(color: AppColors.info)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Fermer'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Ligne d'info pour le dialog
+  Widget _buildInfoRow(IconData icon, String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: AppColors.textSecondary),
+          const SizedBox(width: 8),
+          Text('$label: ', style: const TextStyle(fontWeight: FontWeight.w500)),
+          Expanded(child: Text(value, style: TextStyle(color: AppColors.textSecondary))),
+        ],
+      ),
+    );
+  }
+
+  /// Mettre Ã  jour le statut d'une dÃ©claration
+  Future<void> _updateDeclarationStatus(DeclarationModel declaration, DeclarationStatus newStatus) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+              SizedBox(width: 12),
+              Text('Mise Ã  jour en cours...'),
+            ],
+          ),
+          duration: Duration(seconds: 1),
+        ),
+      );
+
+      await _declarationService.updateDeclarationStatus(
+        declarationId: declaration.id, 
+        status: newStatus,
+      );
+      await _loadDeclarations();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Statut mis Ã  jour: ${newStatus.label}'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Confirmer la suppression d'une dÃ©claration
+  void _confirmDeleteDeclaration(DeclarationModel declaration) {
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: const Row(
+          children: [
+            Icon(Icons.warning, color: AppColors.error),
+            SizedBox(width: 8),
+            Text('Supprimer la dÃ©claration'),
+          ],
+        ),
+        content: Text(
+          'ÃŠtes-vous sÃ»r de vouloir supprimer la dÃ©claration ${declaration.type.label} - ${declaration.period} ?\n\nCette action est irrÃ©versible.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Annuler'),
+          ),
+          ElevatedButton(
+            onPressed: () async {
+              Navigator.pop(context);
+              await _deleteDeclaration(declaration);
+            },
+            style: ElevatedButton.styleFrom(backgroundColor: AppColors.error),
+            child: const Text('Supprimer', style: TextStyle(color: Colors.white)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Supprimer une dÃ©claration
+  Future<void> _deleteDeclaration(DeclarationModel declaration) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Suppression en cours...'), duration: Duration(seconds: 1)),
+      );
+
+      await _declarationService.deleteDeclaration(declaration.id);
+      await _loadDeclarations();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('DÃ©claration supprimÃ©e'), backgroundColor: AppColors.success),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+        );
+      }
+    }
+  }
+
+  /// Dialog pour modifier une dÃ©claration
+  void _showEditDeclarationDialog(DeclarationModel declaration) {
+    final formKey = GlobalKey<FormState>();
+    DeclarationType selectedType = declaration.type;
+    final periodController = TextEditingController(text: declaration.period);
+    DateTime selectedDueDate = declaration.dueDate;
+    final amountController = TextEditingController(
+      text: declaration.amount?.toString() ?? '',
+    );
+    final notesController = TextEditingController(text: declaration.notes ?? '');
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.info.withAlpha(25),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.edit, color: AppColors.info),
+              ),
+              const SizedBox(width: 12),
+              const Text('Modifier DÃ©claration'),
+            ],
+          ),
+          content: SizedBox(
+            width: MediaQuery.of(context).size.width * 0.9,
+            child: Form(
+              key: formKey,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // Client (non modifiable)
+                    InputDecorator(
+                      decoration: InputDecoration(
+                        labelText: 'Client',
+                        prefixIcon: const Icon(Icons.person),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        filled: true,
+                        fillColor: Colors.grey.shade100,
+                      ),
+                      child: Text('${declaration.userName} - ${declaration.companyName}'),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Type
+                    DropdownButtonFormField<DeclarationType>(
+                      value: selectedType,
+                      decoration: InputDecoration(
+                        labelText: 'Type',
+                        prefixIcon: const Icon(Icons.category),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      items: DeclarationType.values.map((type) => DropdownMenuItem(
+                        value: type,
+                        child: Text('${type.icon} ${type.label}'),
+                      )).toList(),
+                      onChanged: (value) => setDialogState(() => selectedType = value!),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // PÃ©riode
+                    TextFormField(
+                      controller: periodController,
+                      decoration: InputDecoration(
+                        labelText: 'PÃ©riode',
+                        prefixIcon: const Icon(Icons.date_range),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      validator: (v) => v?.isEmpty ?? true ? 'Requis' : null,
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Date d'Ã©chÃ©ance
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: selectedDueDate,
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2030),
+                        );
+                        if (picked != null) {
+                          setDialogState(() => selectedDueDate = picked);
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: 'Date d\'Ã©chÃ©ance',
+                          prefixIcon: const Icon(Icons.event),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        child: Text(
+                          '${selectedDueDate.day.toString().padLeft(2, '0')}/${selectedDueDate.month.toString().padLeft(2, '0')}/${selectedDueDate.year}',
+                        ),
+                      ),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Montant
+                    TextFormField(
+                      controller: amountController,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Montant',
+                        prefixIcon: const Icon(Icons.euro),
+                        suffixText: 'â‚¬',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Notes
+                    TextFormField(
+                      controller: notesController,
+                      maxLines: 3,
+                      decoration: InputDecoration(
+                        labelText: 'Notes',
+                        prefixIcon: const Icon(Icons.notes),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Annuler'),
+            ),
+            ElevatedButton.icon(
+              onPressed: () async {
+                if (formKey.currentState!.validate()) {
+                  Navigator.pop(context);
+                  await _updateDeclaration(
+                    declaration: declaration,
+                    type: selectedType,
+                    period: periodController.text,
+                    dueDate: selectedDueDate,
+                    amount: double.tryParse(amountController.text),
+                    notes: notesController.text.isEmpty ? null : notesController.text,
+                  );
+                }
+              },
+              icon: const Icon(Icons.save, color: Colors.white),
+              label: const Text('Enregistrer', style: TextStyle(color: Colors.white)),
+              style: ElevatedButton.styleFrom(backgroundColor: AppColors.primary),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Mettre Ã  jour une dÃ©claration
+  Future<void> _updateDeclaration({
+    required DeclarationModel declaration,
+    required DeclarationType type,
+    required String period,
+    required DateTime dueDate,
+    double? amount,
+    String? notes,
+  }) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Mise Ã  jour en cours...'), duration: Duration(seconds: 1)),
+      );
+
+      await _declarationService.updateDeclaration(
+        declarationId: declaration.id,
+        type: type,
+        period: period,
+        dueDate: dueDate,
+        amount: amount,
+        notes: notes,
+      );
+      await _loadDeclarations();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('DÃ©claration mise Ã  jour'), backgroundColor: AppColors.success),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erreur: $e'), backgroundColor: AppColors.error),
+        );
+      }
+    }
+  }
+
+  /// Dialog pour crÃ©er une nouvelle dÃ©claration
+  void _showCreateDeclarationDialog() {
+    // Controllers
+    final formKey = GlobalKey<FormState>();
+    UserModel? selectedClient;
+    DeclarationType selectedType = DeclarationType.tva;
+    final periodController = TextEditingController();
+    DateTime selectedDueDate = DateTime.now().add(const Duration(days: 30));
+    final amountController = TextEditingController();
+    final notesController = TextEditingController();
+    
+    // Variables pour le fichier
+    PlatformFile? selectedFile;
+    Uint8List? fileBytes;
+
+    // Liste des clients (utilisateurs non-admin)
+    final clients = _allUsers.where((u) => u.role == UserRole.user).toList();
+
+    showDialog(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          title: Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withAlpha(25),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.add_task, color: AppColors.primary),
+              ),
+              const SizedBox(width: 12),
+              const Text('Nouvelle DÃ©claration'),
+            ],
+          ),
+          content: SizedBox(
+            width: MediaQuery.of(context).size.width * 0.9,
+            child: Form(
+              key: formKey,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // SÃ©lection du client
+                    DropdownButtonFormField<UserModel>(
+                      decoration: InputDecoration(
+                        labelText: 'Client *',
+                        prefixIcon: const Icon(Icons.person),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      items: clients.map((client) => DropdownMenuItem(
+                        value: client,
+                        child: Text('${client.fullName} - ${client.companyName}'),
+                      )).toList(),
+                      onChanged: (value) => setDialogState(() => selectedClient = value),
+                      validator: (value) => value == null ? 'SÃ©lectionnez un client' : null,
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Type de dÃ©claration
+                    DropdownButtonFormField<DeclarationType>(
+                      value: selectedType,
+                      decoration: InputDecoration(
+                        labelText: 'Type de dÃ©claration *',
+                        prefixIcon: const Icon(Icons.category),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      items: DeclarationType.values.map((type) => DropdownMenuItem(
+                        value: type,
+                        child: Text('${type.icon} ${type.label}'),
+                      )).toList(),
+                      onChanged: (value) => setDialogState(() => selectedType = value!),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // PÃ©riode
+                    TextFormField(
+                      controller: periodController,
+                      decoration: InputDecoration(
+                        labelText: 'PÃ©riode *',
+                        hintText: 'Ex: Janvier 2026, T1 2026, AnnÃ©e 2025',
+                        prefixIcon: const Icon(Icons.date_range),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                      validator: (value) => value?.isEmpty ?? true ? 'Entrez la pÃ©riode' : null,
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Date d'Ã©chÃ©ance
+                    InkWell(
+                      onTap: () async {
+                        final picked = await showDatePicker(
+                          context: context,
+                          initialDate: selectedDueDate,
+                          firstDate: DateTime.now(),
+                          lastDate: DateTime.now().add(const Duration(days: 365)),
+                        );
+                        if (picked != null) {
+                          setDialogState(() => selectedDueDate = picked);
+                        }
+                      },
+                      child: InputDecorator(
+                        decoration: InputDecoration(
+                          labelText: 'Date d\'Ã©chÃ©ance *',
+                          prefixIcon: const Icon(Icons.event),
+                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                        ),
+                        child: Text(
+                          '${selectedDueDate.day.toString().padLeft(2, '0')}/${selectedDueDate.month.toString().padLeft(2, '0')}/${selectedDueDate.year}',
+                        ),
+                      ),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Montant (optionnel)
+                    TextFormField(
+                      controller: amountController,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: InputDecoration(
+                        labelText: 'Montant (optionnel)',
+                        hintText: 'Ex: 1500.00',
+                        prefixIcon: const Icon(Icons.euro),
+                        suffixText: 'â‚¬',
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // Notes
+                    TextFormField(
+                      controller: notesController,
+                      maxLines: 3,
+                      decoration: InputDecoration(
+                        labelText: 'Notes (optionnel)',
+                        hintText: 'Informations complÃ©mentaires...',
+                        prefixIcon: const Icon(Icons.notes),
+                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                      ),
+                    ),
+                    
+                    const SizedBox(height: 16),
+                    
+                    // SÃ©lection de fichier
+                    const Text(
+                      'Fichier joint (optionnel)',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                    ),
+                    const SizedBox(height: 8),
+                    InkWell(
+                      onTap: () async {
+                        final result = await FilePicker.platform.pickFiles(
+                          type: FileType.custom,
+                          allowedExtensions: ['pdf', 'jpg', 'jpeg', 'png', 'doc', 'docx', 'xls', 'xlsx'],
+                          withData: true,
+                        );
+                        if (result != null && result.files.isNotEmpty) {
+                          setDialogState(() {
+                            selectedFile = result.files.first;
+                            fileBytes = selectedFile!.bytes;
+                          });
+                        }
+                      },
+                      child: Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          border: Border.all(
+                            color: selectedFile != null ? AppColors.success : AppColors.divider,
+                            width: selectedFile != null ? 2 : 1,
+                          ),
+                          borderRadius: BorderRadius.circular(8),
+                          color: selectedFile != null 
+                              ? AppColors.success.withAlpha(20) 
+                              : AppColors.background,
+                        ),
+                        child: Row(
+                          children: [
+                            Icon(
+                              selectedFile != null ? Icons.check_circle : Icons.attach_file,
+                              color: selectedFile != null ? AppColors.success : AppColors.textSecondary,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    selectedFile != null 
+                                        ? selectedFile!.name 
+                                        : 'Cliquez pour joindre un fichier',
+                                    style: TextStyle(
+                                      color: selectedFile != null ? AppColors.success : AppColors.textSecondary,
+                                      fontWeight: selectedFile != null ? FontWeight.bold : FontWeight.normal,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  if (selectedFile != null)
+                                    Text(
+                                      '${(selectedFile!.size / 1024).toStringAsFixed(1)} KB',
+                                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                    ),
+                                ],
+                              ),
+                            ),
+                            if (selectedFile != null)
+                              IconButton(
+                                icon: const Icon(Icons.close, size: 20),
+                                onPressed: () {
+                                  setDialogState(() {
+                                    selectedFile = null;
+                                    fileBytes = null;
+                                  });
+                                },
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints(),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Annuler'),
+            ),
+            ElevatedButton.icon(
+              onPressed: () async {
+                if (formKey.currentState!.validate() && selectedClient != null) {
+                  Navigator.pop(context);
+                  await _createDeclaration(
+                    client: selectedClient!,
+                    type: selectedType,
+                    period: periodController.text,
+                    dueDate: selectedDueDate,
+                    amount: double.tryParse(amountController.text),
+                    notes: notesController.text.isEmpty ? null : notesController.text,
+                    fileName: selectedFile?.name,
+                    fileBytes: fileBytes,
+                  );
+                }
+              },
+              icon: const Icon(Icons.check, color: Colors.white),
+              label: const Text('CrÃ©er', style: TextStyle(color: Colors.white)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// CrÃ©er une nouvelle dÃ©claration
+  Future<void> _createDeclaration({
+    required UserModel client,
+    required DeclarationType type,
+    required String period,
+    required DateTime dueDate,
+    double? amount,
+    String? notes,
+    String? fileName,
+    Uint8List? fileBytes,
+  }) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Row(
+            children: [
+              SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)),
+              SizedBox(width: 12),
+              Text('CrÃ©ation en cours...'),
+            ],
+          ),
+          duration: Duration(seconds: 2),
+        ),
+      );
+
+      await _declarationService.createDeclaration(
+        userId: client.uid,
+        userName: client.fullName,
+        companyName: client.companyName,
+        type: type,
+        period: period,
+        dueDate: dueDate,
+        amount: amount,
+        notes: notes,
+        fileName: fileName,
+        fileBytes: fileBytes,
+      );
+      await _loadDeclarations();
+
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('DÃ©claration ${type.label} crÃ©Ã©e pour ${client.fullName}'),
+            backgroundColor: AppColors.success,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Page Statistiques
+  Widget _buildStatsPage() {
+    return const Center(
+      child: Text('Statistiques - Ã€ implÃ©menter'),
+    );
+  }
+
+  /// Navigation infÃ©rieure
+  Widget _buildBottomNav() {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withAlpha(26),
+            blurRadius: 10,
+            offset: const Offset(0, -2),
+          ),
+        ],
+      ),
+      child: BottomNavigationBar(
+        currentIndex: _currentIndex,
+        onTap: (index) => setState(() => _currentIndex = index),
+        type: BottomNavigationBarType.fixed,
+        backgroundColor: Colors.white,
+        selectedItemColor: AppColors.primary,
+        unselectedItemColor: AppColors.textSecondary,
+        selectedFontSize: 12,
+        unselectedFontSize: 12,
+        items: const [
+          BottomNavigationBarItem(
+            icon: Icon(Icons.dashboard_outlined),
+            activeIcon: Icon(Icons.dashboard),
+            label: 'Dashboard',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.people_outlined),
+            activeIcon: Icon(Icons.people),
+            label: 'Utilisateurs',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.folder_outlined),
+            activeIcon: Icon(Icons.folder),
+            label: 'Documents',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.assignment_outlined),
+            activeIcon: Icon(Icons.assignment),
+            label: 'DÃ©clarations',
+          ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.analytics_outlined),
+            activeIcon: Icon(Icons.analytics),
+            label: 'Stats',
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// TÃ©lÃ©charger une dÃ©claration (admin)
+  Future<void> _downloadDeclarationAdmin(DeclarationModel declaration) async {
+    try {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+              ),
+              const SizedBox(width: 12),
+              Text(declaration.hasFile ? 'TÃ©lÃ©chargement du fichier...' : 'GÃ©nÃ©ration du rÃ©capitulatif...'),
+            ],
+          ),
+          duration: const Duration(seconds: 30),
+        ),
+      );
+
+      // Si la dÃ©claration a un fichier attachÃ©, le tÃ©lÃ©charger
+      if (declaration.hasFile && declaration.fileName != null) {
+        final data = await _declarationService.getFileData(declaration.id);
+        
+        if (data == null) {
+          throw Exception('Fichier introuvable');
+        }
+        
+        final fileName = declaration.fileName!;
+        
+        if (kIsWeb) {
+          // Pour le web - tÃ©lÃ©charger avec html.Blob
+          final mimeType = FileDownloadHelper.getMimeType(fileName);
+          final blob = html.Blob([data], mimeType);
+          final url = html.Url.createObjectUrlFromBlob(blob);
+          
+          final anchor = html.AnchorElement(href: url)
+            ..setAttribute('download', fileName)
+            ..style.display = 'none';
+          html.document.body?.append(anchor);
+          anchor.click();
+          anchor.remove();
+          html.Url.revokeObjectUrl(url);
+          
+          if (mounted) {
+            ScaffoldMessenger.of(context).hideCurrentSnackBar();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Fichier "$fileName" tÃ©lÃ©chargÃ©'),
+                backgroundColor: AppColors.success,
+              ),
+            );
+          }
+        } else if (Platform.isAndroid || Platform.isIOS) {
+          // Pour mobile
+          final dir = await getApplicationDocumentsDirectory();
+          final file = File('${dir.path}/$fileName');
+          await file.writeAsBytes(data);
+          await OpenFile.open(file.path);
+          
+          if (mounted) {
+            ScaffoldMessenger.of(context).hideCurrentSnackBar();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('Fichier "$fileName" tÃ©lÃ©chargÃ©'),
+                backgroundColor: AppColors.success,
+              ),
+            );
+          }
+        }
+      } else {
+        // GÃ©nÃ©rer un rÃ©capitulatif PDF
+        final pdf = _generateDeclarationPDF(declaration);
+        final fileName = '${declaration.type.label}_${declaration.period}.pdf';
+        
+        if (kIsWeb) {
+          final bytes = await pdf.save();
+          final blob = html.Blob([bytes], 'application/pdf');
+          final url = html.Url.createObjectUrlFromBlob(blob);
+          
+          final anchor = html.AnchorElement(href: url)
+            ..setAttribute('download', fileName)
+            ..style.display = 'none';
+          html.document.body?.append(anchor);
+          anchor.click();
+          anchor.remove();
+          html.Url.revokeObjectUrl(url);
+          
+          if (mounted) {
+            ScaffoldMessenger.of(context).hideCurrentSnackBar();
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text('RÃ©capitulatif "$fileName" gÃ©nÃ©rÃ©'),
+                backgroundColor: AppColors.success,
+              ),
+            );
+          }
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).hideCurrentSnackBar();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Erreur: $e'),
+            backgroundColor: AppColors.error,
+          ),
+        );
+      }
+    }
